@@ -1,0 +1,8 @@
+services:
+  dovecot:
+    image: dovecot/dovecot:2.3
+    ports:
+      - "1143:143"
+    volumes:
+      - ./dovecot-test:/etc/dovecot
+      - ./mail:/mail

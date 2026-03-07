@@ -1,0 +1,84 @@
+
+# Simple IMAP Spam Filter
+
+(c) Jiri Svitak, 2026
+All rights reserved.
+
+## Local testing environment to study IMAP
+
+Start the local Dovecot IMAP server (since v 2.4 listening on port 31143):
+```bash
+docker compose up
+```
+
+Use NetCat, if available:
+```bash
+printf "a login user pass\na select inbox\na fetch 1 body[]\n" | nc localhost 1143
+```
+
+Or use telnet, if available. (On Windows: Control Panel > Programs > Turn Windows features on or off > Check Telnet Client > Ok)
+```
+telnet localhost 31143
+```
+In the cmd it worked.
+
+Example IMAP commands:
+```
+a login test@example.com password
+a list "" "*"
+a select inbox
+a fetch 1 body[]
+a logout
+```
+
+To create an email using filesystem, create the folder `mail/test@example.com/new` and there a file `msg1` with content:
+```
+From: spam@test.com
+To: test@example.com
+Subject: Cheap pills
+
+Buy cheap pills now!
+```
+
+For example (using Telnet):
+```
+a fetch 1 body[]
+* 1 FETCH (FLAGS (\Seen \Recent) BODY[] {87}
+From: spam@test.com
+To: test@example.com
+Subject: Cheap pills
+
+Buy cheap pills now!)
+a OK Fetch completed (0.053 + 6.062 + 0.052 secs).
+```
+
+
+Use Wireshark to analyze the IMAP traffic (additional installation of the npcap library may be required on Windows):
+```
+tcp.port == 1143
+```
+
+## Inserting IMAP proxy
+
+## Architecture of the IMAP proxy
+
+```plantuml
+@startuml
+!theme plain
+
+node "Client Machine" {
+  artifact "Mail Client" as Client
+}
+
+node "Proxy Server" {
+  artifact "IMAP Proxy\n(Spam Filter)" as Proxy
+}
+
+node "Mail Server" {
+  artifact "IMAP Server" as Server
+}
+
+Client - Proxy : IMAP (TCP 143)
+Proxy - Server : IMAP (TCP 143)
+@enduml
+```
