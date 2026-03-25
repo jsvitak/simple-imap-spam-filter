@@ -13,7 +13,7 @@ docker compose up
 
 Use NetCat, if available:
 ```bash
-printf "a login user pass\na select inbox\na fetch 1 body[]\n" | nc localhost 1143
+printf "a login user pass\na select inbox\na fetch 1 body[]\n" | nc localhost 31143
 ```
 
 Or use telnet, if available. (On Windows: Control Panel > Programs > Turn Windows features on or off > Check Telnet Client > Ok)
@@ -55,7 +55,7 @@ a OK Fetch completed (0.053 + 6.062 + 0.052 secs).
 
 Use Wireshark to analyze the IMAP traffic (additional installation of the npcap library may be required on Windows):
 ```
-tcp.port == 1143
+tcp.port == 31143
 ```
 
 ## Inserting IMAP proxy
@@ -78,7 +78,7 @@ node "Mail Server" {
   artifact "IMAP Server" as Server
 }
 
-Client - Proxy : IMAP (TCP 143)
-Proxy - Server : IMAP (TCP 143)
+Client - Proxy : IMAP (TCP 1143)
+Proxy - Server : IMAP (TCP 31143)
 @enduml
 ```
