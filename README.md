@@ -17,7 +17,7 @@ printf "a login user pass\na select inbox\na fetch 1 body[]\n" | nc localhost 31
 ```
 
 Or use telnet, if available. (On Windows: Control Panel > Programs > Turn Windows features on or off > Check Telnet Client > Ok)
-```
+```ps1
 telnet localhost 31143
 ```
 In the cmd it worked.
@@ -52,6 +52,10 @@ Buy cheap pills now!)
 a OK Fetch completed (0.053 + 6.062 + 0.052 secs).
 ```
 
+Or use Netcat:
+```ps1
+ncat localhost 1143
+```
 
 Use Wireshark to analyze the IMAP traffic (additional installation of the npcap library may be required on Windows):
 ```

@@ -1,6 +1,7 @@
 services:
   dovecot:
     image: dovecot/dovecot:2.3
+    container_name: dovecot-test
     ports:
       - "31143:143"
     volumes:

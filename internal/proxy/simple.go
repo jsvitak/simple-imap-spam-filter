@@ -1,25 +1,41 @@
 package proxy
 
 import (
+	"bufio"
+	"bytes"
 	"fmt"
+	"io"
 	"log"
 	"net"
+	"net/mail"
 	"regexp"
 	"runtime"
+	"strconv"
+	"strings"
 )
 
-type ImapState int
-
-const (
-	NoState ImapState = iota
-	Fetch
+var (
+	literalSuffixPattern = regexp.MustCompile(`(?:~)?\{([0-9]+)\}\r\n$`)
+	fullBodyFetchPattern = regexp.MustCompile(`(?i)BODY(?:\.PEEK)?\[\]`)
+	headerFetchPattern   = regexp.MustCompile(`(?i)BODY(?:\.PEEK)?\[HEADER[^\]]*\]`)
+	rfc822FetchPattern   = regexp.MustCompile(`(?i)(^|[ (])RFC822(?:\.HEADER)?([ )]|$)`)
 )
+
+type imapCommand struct {
+	Tag                 string
+	Name                string
+	WantsLiteralRewrite bool
+}
+
+type commandParser struct {
+	buffer       []byte
+	literalBytes int
+}
 
 func getGoroutineID() uint64 {
-	buf := make([]byte, 64) // buffer to hold stack trace
+	buf := make([]byte, 64)
 	n := runtime.Stack(buf, true)
 	var gid uint64
-	// Extract the goroutine ID from the stack trace
 	fmt.Sscanf(string(buf[:n]), "goroutine %d", &gid)
 	return gid
 }
@@ -28,92 +44,369 @@ func HandleConnectionSimple(client net.Conn, serverAddr string) {
 	server, err := net.Dial("tcp", serverAddr)
 	if err != nil {
 		log.Println(err)
-		client.Close()
+		_ = client.Close()
 		return
 	}
+
 	log.Println("Proxy connection established on " + serverAddr)
-	go pass("C -> S", client, server)
-	go filter("S -> C", server, client)
 
+	commands := make(chan imapCommand, 32)
+
+	go relayClientToServer("C -> S", client, server, commands)
+	go filter("S -> C", server, client, commands)
 }
 
-func pass(label string, src net.Conn, dst net.Conn) {
+func relayClientToServer(label string, src net.Conn, dst net.Conn, commands chan<- imapCommand) {
+	defer close(commands)
+
+	parser := &commandParser{}
 	buf := make([]byte, 4096)
+
 	for {
 		n, err := src.Read(buf)
 		if n > 0 {
 			data := buf[:n]
 			fmt.Printf("%d %s: %s\n", getGoroutineID(), label, data)
-			dst.Write(data)
-		}
-		if err != nil {
-			fmt.Println(err)
-			src.Close()
-			dst.Close()
-			return
-		}
-	}
-}
 
-func filter(label string, src net.Conn, dst net.Conn) {
-	// read the whole message first
-	buf := make([]byte, 4096)
-	msg := ""
-	//content := ""
-	//var contentLen = 0
-	for {
-		n, err := src.Read(buf)
-		if n > 0 {
-			data := buf[:n]
-			fmt.Printf("%d %s: %s\n", getGoroutineID(), label, data)
-			msg += string(data)
-			//dst.Write(data)
-		}
-		if err != nil {
-			fmt.Println(err)
-			src.Close()
-			dst.Close()
-			return
-		}
-		if n == 0 {
-			break
-		}
-	}
+			if _, writeErr := dst.Write(data); writeErr != nil {
+				log.Println(writeErr)
+				closeConnections(src, dst)
+				return
+			}
 
-	state := NoState
-
-	if state == NoState {
-		fetchPattern := `^\* [A-Z0-9]{1,10} FETCH .{0,100}\[\].{0,100} \{([0-9]+)\}`
-		re := regexp.MustCompile(fetchPattern)
-		matches := re.FindStringSubmatch(msg)
-		if matches != nil {
-			//contentLen, _ := strconv.Atoi(matches[1])
-			state = Fetch
-		}
-	}
-
-	if state == NoState {
-		dst.Write([]byte(msg))
-		dst.Close()
-	}
-
-	if state == Fetch {
-		/*
-			fetchOkPattern := `([A-Z0-9]{1,10}) OK[A-Z0-9 ]{0,73}\r\n$`
-			re := regexp.MustCompile(fetchOkPattern)
-			matches := re.FindStringSubmatch(msg)
-		*/
-
-		fromPattern := `^From: (.+)\r\n`
-		re := regexp.MustCompile(fromPattern)
-		matches := re.FindStringSubmatch(msg)
-		if matches != nil {
-			if matches[1] == "spam@test.com" {
-				msg += "\r\n" + "X-Spam-Flag: Yes"
-				dst.Write([]byte(msg))
+			for _, cmd := range parser.Consume(data) {
+				commands <- cmd
 			}
 		}
-		return
+
+		if err != nil {
+			if err != io.EOF {
+				log.Println(err)
+			}
+			closeConnections(src, dst)
+			return
+		}
+	}
+}
+
+func filter(label string, src net.Conn, dst net.Conn, commands <-chan imapCommand) {
+	reader := bufio.NewReader(src)
+	pending := make([]imapCommand, 0, 8)
+
+	for {
+		pending = drainPendingCommands(commands, pending)
+
+		line, err := reader.ReadString('\n')
+		if len(line) > 0 {
+			fmt.Printf("%d %s: %s\n", getGoroutineID(), label, line)
+
+			if literalLen, ok := parseFetchLiteralPrefix(line); ok && activeFetchCommand(pending) {
+				literal := make([]byte, literalLen)
+				if _, readErr := io.ReadFull(reader, literal); readErr != nil {
+					log.Println(readErr)
+					closeConnections(src, dst)
+					return
+				}
+
+				rewrittenPrefix, rewrittenLiteral := rewriteFetchLiteral(line, literal)
+
+				if _, writeErr := dst.Write([]byte(rewrittenPrefix)); writeErr != nil {
+					log.Println(writeErr)
+					closeConnections(src, dst)
+					return
+				}
+				if _, writeErr := dst.Write(rewrittenLiteral); writeErr != nil {
+					log.Println(writeErr)
+					closeConnections(src, dst)
+					return
+				}
+			} else {
+				if tag, ok := parseTaggedResponse(line); ok {
+					pending = removePendingCommand(pending, tag)
+				}
+
+				if _, writeErr := dst.Write([]byte(line)); writeErr != nil {
+					log.Println(writeErr)
+					closeConnections(src, dst)
+					return
+				}
+			}
+		}
+
+		if err != nil {
+			if err != io.EOF {
+				log.Println(err)
+			}
+			closeConnections(src, dst)
+			return
+		}
+	}
+}
+
+func (p *commandParser) Consume(data []byte) []imapCommand {
+	p.buffer = append(p.buffer, data...)
+	commands := make([]imapCommand, 0, 2)
+
+	for {
+		if p.literalBytes > 0 {
+			if len(p.buffer) < p.literalBytes {
+				p.literalBytes -= len(p.buffer)
+				p.buffer = p.buffer[:0]
+				return commands
+			}
+
+			p.buffer = p.buffer[p.literalBytes:]
+			p.literalBytes = 0
+			continue
+		}
+
+		lineEnd := bytes.Index(p.buffer, []byte("\r\n"))
+		if lineEnd < 0 {
+			return commands
+		}
+
+		line := string(p.buffer[:lineEnd+2])
+		p.buffer = p.buffer[lineEnd+2:]
+
+		if cmd, literalBytes, ok := parseCommandLine(line); ok {
+			commands = append(commands, cmd)
+			p.literalBytes = literalBytes
+		}
+	}
+}
+
+func parseCommandLine(line string) (imapCommand, int, bool) {
+	trimmed := strings.TrimSuffix(line, "\r\n")
+	fields := strings.Fields(trimmed)
+	if len(fields) < 2 {
+		return imapCommand{}, parseLineLiteralLength(line), false
 	}
 
+	tag := fields[0]
+	index := 1
+	isUID := strings.EqualFold(fields[index], "UID")
+	if isUID {
+		index++
+		if len(fields) <= index {
+			return imapCommand{Tag: tag, Name: "UID"}, parseLineLiteralLength(line), true
+		}
+	}
+
+	name := strings.ToUpper(fields[index])
+	args := ""
+	if len(fields) > index+1 {
+		args = strings.Join(fields[index+1:], " ")
+	}
+
+	commandName := name
+	if isUID {
+		commandName = "UID " + name
+	}
+
+	log.Println("Found command " + commandName + " with args " + args)
+
+	return imapCommand{
+		Tag:                 tag,
+		Name:                commandName,
+		WantsLiteralRewrite: name == "FETCH" && wantsFetchLiteralRewrite(args),
+	}, parseLineLiteralLength(line), true
+}
+
+func wantsFetchLiteralRewrite(raw string) bool {
+	upper := strings.ToUpper(raw)
+	return fullBodyFetchPattern.MatchString(upper) ||
+		headerFetchPattern.MatchString(upper) ||
+		rfc822FetchPattern.MatchString(upper)
+}
+
+func parseLineLiteralLength(line string) int {
+	matches := literalSuffixPattern.FindStringSubmatch(line)
+	if matches == nil {
+		return 0
+	}
+
+	length, err := strconv.Atoi(matches[1])
+	if err != nil {
+		return 0
+	}
+	return length
+}
+
+func drainPendingCommands(commands <-chan imapCommand, pending []imapCommand) []imapCommand {
+	for {
+		select {
+		case cmd, ok := <-commands:
+			if !ok {
+				return pending
+			}
+			pending = append(pending, cmd)
+		default:
+			return pending
+		}
+	}
+}
+
+func activeFetchCommand(pending []imapCommand) bool {
+	return len(pending) > 0 && pending[0].WantsLiteralRewrite
+}
+
+func parseFetchLiteralPrefix(line string) (int, bool) {
+	upper := strings.ToUpper(line)
+	if !strings.HasPrefix(line, "* ") || !strings.Contains(upper, " FETCH ") {
+		return 0, false
+	}
+
+	if !wantsFetchLiteralRewrite(upper) {
+		return 0, false
+	}
+
+	length := parseLineLiteralLength(line)
+	return length, length > 0
+}
+
+func parseTaggedResponse(line string) (string, bool) {
+	trimmed := strings.TrimSpace(line)
+	fields := strings.Fields(trimmed)
+	if len(fields) < 2 {
+		return "", false
+	}
+
+	tag := fields[0]
+	if tag == "*" || tag == "+" {
+		return "", false
+	}
+	return tag, true
+}
+
+func removePendingCommand(pending []imapCommand, tag string) []imapCommand {
+	for i, cmd := range pending {
+		if cmd.Tag == tag {
+			return append(pending[:i], pending[i+1:]...)
+		}
+	}
+	return pending
+}
+
+func rewriteFetchLiteral(prefix string, literal []byte) (string, []byte) {
+	rewrittenLiteral, changed := injectSpamFlag(literal)
+	if !changed {
+		return prefix, literal
+	}
+
+	return replaceLiteralLength(prefix, len(rewrittenLiteral)), rewrittenLiteral
+}
+
+func injectSpamFlag(message []byte) ([]byte, bool) {
+	insertAt, newline, ok := findHeaderInsertPoint(message)
+	if !ok {
+		return message, false
+	}
+
+	from, hasSpamFlag := inspectHeaders(message[:insertAt], newline)
+	if hasSpamFlag || !isSpamSender(from) {
+		return message, false
+	}
+
+	injection := []byte("X-Spam-Flag: Yes" + newline)
+	rewritten := make([]byte, 0, len(message)+len(injection))
+	rewritten = append(rewritten, message[:insertAt]...)
+	rewritten = append(rewritten, injection...)
+	rewritten = append(rewritten, message[insertAt:]...)
+	return rewritten, true
+}
+
+func findHeaderInsertPoint(message []byte) (int, string, bool) {
+	if index := bytes.Index(message, []byte("\r\n\r\n")); index >= 0 {
+		return index + 2, "\r\n", true
+	}
+	if index := bytes.Index(message, []byte("\n\n")); index >= 0 {
+		return index + 1, "\n", true
+	}
+	return 0, "", false
+}
+
+func inspectHeaders(headerBytes []byte, newline string) (from string, hasSpamFlag bool) {
+	lines := bytes.Split(headerBytes, []byte(newline))
+	currentName := ""
+	currentValue := strings.Builder{}
+
+	finalize := func() {
+		if currentName == "" {
+			return
+		}
+
+		switch {
+		case strings.EqualFold(currentName, "From"):
+			from = currentValue.String()
+		case strings.EqualFold(currentName, "X-Spam-Flag"):
+			hasSpamFlag = true
+		}
+	}
+
+	for _, line := range lines {
+		if len(line) == 0 {
+			continue
+		}
+
+		if line[0] == ' ' || line[0] == '\t' {
+			if currentName != "" {
+				currentValue.WriteByte(' ')
+				currentValue.WriteString(strings.TrimSpace(string(line)))
+			}
+			continue
+		}
+
+		finalize()
+
+		parts := bytes.SplitN(line, []byte(":"), 2)
+		if len(parts) != 2 {
+			currentName = ""
+			currentValue.Reset()
+			continue
+		}
+
+		currentName = string(parts[0])
+		currentValue.Reset()
+		currentValue.WriteString(strings.TrimSpace(string(parts[1])))
+	}
+
+	finalize()
+	return from, hasSpamFlag
+}
+
+func isSpamSender(raw string) bool {
+	if raw == "" {
+		return false
+	}
+
+	if addresses, err := mail.ParseAddressList(raw); err == nil {
+		for _, address := range addresses {
+			if strings.EqualFold(address.Address, "spam@test.com") {
+				return true
+			}
+		}
+	}
+
+	trimmed := strings.TrimSpace(raw)
+	trimmed = strings.Trim(trimmed, "<>")
+	return strings.EqualFold(trimmed, "spam@test.com")
+}
+
+func replaceLiteralLength(prefix string, literalLength int) string {
+	matches := literalSuffixPattern.FindStringSubmatchIndex(prefix)
+	if matches == nil {
+		return prefix
+	}
+
+	start := matches[2]
+	end := matches[3]
+	return prefix[:start] + strconv.Itoa(literalLength) + prefix[end:]
+}
+
+func closeConnections(connections ...net.Conn) {
+	for _, conn := range connections {
+		if conn != nil {
+			_ = conn.Close()
+		}
+	}
 }
