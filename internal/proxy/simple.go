@@ -95,12 +95,16 @@ func filter(label string, src net.Conn, dst net.Conn, commands <-chan imapComman
 
 	for {
 		pending = drainPendingCommands(commands, pending)
+		if len(pending) > 0 {
+			log.Printf("%s pending commands: %d, first=%s", label, len(pending), pending[0].Name)
+		}
 
 		line, err := reader.ReadString('\n')
 		if len(line) > 0 {
 			fmt.Printf("%d %s: %s\n", getGoroutineID(), label, line)
 
 			if literalLen, ok := parseFetchLiteralPrefix(line); ok && activeFetchCommand(pending) {
+				log.Printf("%s detected FETCH literal prefix with %d bytes", label, literalLen)
 				literal := make([]byte, literalLen)
 				if _, readErr := io.ReadFull(reader, literal); readErr != nil {
 					log.Println(readErr)
@@ -109,6 +113,11 @@ func filter(label string, src net.Conn, dst net.Conn, commands <-chan imapComman
 				}
 
 				rewrittenPrefix, rewrittenLiteral := rewriteFetchLiteral(line, literal)
+				if rewrittenPrefix != line || !bytes.Equal(rewrittenLiteral, literal) {
+					log.Printf("%s rewrote FETCH literal from %d to %d bytes", label, len(literal), len(rewrittenLiteral))
+				} else {
+					log.Printf("%s left FETCH literal unchanged", label)
+				}
 
 				if _, writeErr := dst.Write([]byte(rewrittenPrefix)); writeErr != nil {
 					log.Println(writeErr)
@@ -122,6 +131,7 @@ func filter(label string, src net.Conn, dst net.Conn, commands <-chan imapComman
 				}
 			} else {
 				if tag, ok := parseTaggedResponse(line); ok {
+					log.Printf("%s received tagged response for %s", label, tag)
 					pending = removePendingCommand(pending, tag)
 				}
 
