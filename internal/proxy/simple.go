@@ -68,15 +68,15 @@ func relayClientToServer(label string, src net.Conn, dst net.Conn, commands chan
 			data := buf[:n]
 			fmt.Printf("%d %s: %s\n", getGoroutineID(), label, data)
 
+			for _, cmd := range parser.Consume(data) {
+				log.Printf("%s queue command tag=%s name=%s rewrite=%t", label, cmd.Tag, cmd.Name, cmd.WantsLiteralRewrite)
+				commands <- cmd
+			}
+
 			if _, writeErr := dst.Write(data); writeErr != nil {
 				log.Println(writeErr)
 				closeConnections(src, dst)
 				return
-			}
-
-			for _, cmd := range parser.Consume(data) {
-				log.Printf("%s queue command tag=%s name=%s rewrite=%t", label, cmd.Tag, cmd.Name, cmd.WantsLiteralRewrite)
-				commands <- cmd
 			}
 		}
 
@@ -102,6 +102,11 @@ func filter(label string, src net.Conn, dst net.Conn, commands <-chan imapComman
 
 		line, err := reader.ReadString('\n')
 		if len(line) > 0 {
+			pending = drainPendingCommands(commands, pending)
+			if len(pending) > 0 {
+				log.Printf("%s pending commands after read: %d, first=%s", label, len(pending), pending[0].Name)
+			}
+
 			fmt.Printf("%d %s: %s\n", getGoroutineID(), label, line)
 
 			literalLen, isFetchLiteral := parseFetchLiteralPrefix(line)
