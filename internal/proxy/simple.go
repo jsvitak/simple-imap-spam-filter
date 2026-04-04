@@ -75,6 +75,7 @@ func relayClientToServer(label string, src net.Conn, dst net.Conn, commands chan
 			}
 
 			for _, cmd := range parser.Consume(data) {
+				log.Printf("%s queue command tag=%s name=%s rewrite=%t", label, cmd.Tag, cmd.Name, cmd.WantsLiteralRewrite)
 				commands <- cmd
 			}
 		}
@@ -103,7 +104,12 @@ func filter(label string, src net.Conn, dst net.Conn, commands <-chan imapComman
 		if len(line) > 0 {
 			fmt.Printf("%d %s: %s\n", getGoroutineID(), label, line)
 
-			if literalLen, ok := parseFetchLiteralPrefix(line); ok && activeFetchCommand(pending) {
+			literalLen, isFetchLiteral := parseFetchLiteralPrefix(line)
+			if isFetchLiteral {
+				log.Printf("%s server sent FETCH literal prefix bytes=%d active-pending=%t pending=%s", label, literalLen, activeFetchCommand(pending), formatPendingCommands(pending))
+			}
+
+			if isFetchLiteral && activeFetchCommand(pending) {
 				log.Printf("%s detected FETCH literal prefix with %d bytes", label, literalLen)
 				literal := make([]byte, literalLen)
 				if _, readErr := io.ReadFull(reader, literal); readErr != nil {
@@ -130,9 +136,15 @@ func filter(label string, src net.Conn, dst net.Conn, commands <-chan imapComman
 					return
 				}
 			} else {
+				if isFetchLiteral && !activeFetchCommand(pending) {
+					log.Printf("%s bypassed FETCH rewrite because no matching pending FETCH command was available", label)
+				}
+
 				if tag, ok := parseTaggedResponse(line); ok {
 					log.Printf("%s received tagged response for %s", label, tag)
+					before := formatPendingCommands(pending)
 					pending = removePendingCommand(pending, tag)
+					log.Printf("%s pending before remove=%s after=%s", label, before, formatPendingCommands(pending))
 				}
 
 				if _, writeErr := dst.Write([]byte(line)); writeErr != nil {
@@ -249,7 +261,9 @@ func drainPendingCommands(commands <-chan imapCommand, pending []imapCommand) []
 			if !ok {
 				return pending
 			}
+			log.Printf("S -> C drain command tag=%s name=%s rewrite=%t", cmd.Tag, cmd.Name, cmd.WantsLiteralRewrite)
 			pending = append(pending, cmd)
+			log.Printf("S -> C pending after drain=%s", formatPendingCommands(pending))
 		default:
 			return pending
 		}
@@ -419,4 +433,16 @@ func closeConnections(connections ...net.Conn) {
 			_ = conn.Close()
 		}
 	}
+}
+
+func formatPendingCommands(pending []imapCommand) string {
+	if len(pending) == 0 {
+		return "<empty>"
+	}
+
+	parts := make([]string, 0, len(pending))
+	for _, cmd := range pending {
+		parts = append(parts, fmt.Sprintf("%s:%s:rewrite=%t", cmd.Tag, cmd.Name, cmd.WantsLiteralRewrite))
+	}
+	return strings.Join(parts, ", ")
 }
