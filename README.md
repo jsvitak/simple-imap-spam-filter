@@ -75,6 +75,12 @@ spam_senders:
 
 If the `From` header matches any configured address, the proxy injects `X-Spam-Flag: Yes` into rewritten IMAP `FETCH` responses.
 
+The proxy defaults to listening on `:1143` and forwarding to `localhost:31143`.
+You can override that with command line flags:
+```bash
+go run ./cmd/proxy --server 0.0.0.0 --port 1143 --proxy-host localhost --proxy-port 31143 --config config.yaml
+```
+
 
 ## Architecture of the IMAP proxy
 
