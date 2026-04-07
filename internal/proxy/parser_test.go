@@ -15,6 +15,7 @@ func testSpamFilterConfig() SpamFilterConfig {
 			"scam@test.com":  {},
 			"phish@test.com": {},
 		},
+		SpamKeywords: []string{"cheap pills", "lottery"},
 	}
 }
 
@@ -105,10 +106,50 @@ func TestRewriteFetchLiteralLeavesExistingHeaderUntouched(t *testing.T) {
 	}
 }
 
+func TestRewriteFetchLiteralInjectsSpamFlagForKeyword(t *testing.T) {
+	prefix := "* 1 FETCH (BODY[] {102}\r\n"
+	literal := []byte(
+		"From: normal@test.com\r\n" +
+			"To: test@example.com\r\n" +
+			"Subject: Weekend plans\r\n" +
+			"\r\n" +
+			"Get your cheap pills today.",
+	)
+
+	rewrittenPrefix, rewrittenLiteral := rewriteFetchLiteral(prefix, literal, testSpamFilterConfig())
+
+	if !strings.Contains(string(rewrittenLiteral), "X-Spam-Flag: Yes\r\n") {
+		t.Fatal("expected X-Spam-Flag header to be injected for spam keyword")
+	}
+	if !strings.Contains(rewrittenPrefix, "{"+strconv.Itoa(len(rewrittenLiteral))+"}\r\n") {
+		t.Fatalf("expected rewritten literal length %d in prefix %q", len(rewrittenLiteral), rewrittenPrefix)
+	}
+}
+
+func TestRewriteFetchLiteralLeavesNonSpamMessageUntouched(t *testing.T) {
+	prefix := "* 1 FETCH (BODY[] {92}\r\n"
+	literal := []byte(
+		"From: normal@test.com\r\n" +
+			"To: test@example.com\r\n" +
+			"Subject: Meeting notes\r\n" +
+			"\r\n" +
+			"Please review the minutes.",
+	)
+
+	rewrittenPrefix, rewrittenLiteral := rewriteFetchLiteral(prefix, literal, testSpamFilterConfig())
+
+	if rewrittenPrefix != prefix {
+		t.Fatalf("expected prefix to stay unchanged, got %q", rewrittenPrefix)
+	}
+	if string(rewrittenLiteral) != string(literal) {
+		t.Fatal("expected non-spam literal to stay unchanged")
+	}
+}
+
 func TestLoadSpamFilterConfig(t *testing.T) {
 	tempDir := t.TempDir()
 	configPath := filepath.Join(tempDir, "config.yaml")
-	content := "spam_senders:\n  - spam@test.com\n  - \"Scam@Test.com\"\n  - '<phish@test.com>'\n"
+	content := "spam_senders:\n  - spam@test.com\n  - \"Scam@Test.com\"\n  - '<phish@test.com>'\nspam_keywords:\n  - \"Cheap Pills\"\n  - lottery\n"
 
 	if err := os.WriteFile(configPath, []byte(content), 0o600); err != nil {
 		t.Fatalf("writing config failed: %v", err)
@@ -124,17 +165,29 @@ func TestLoadSpamFilterConfig(t *testing.T) {
 			t.Fatalf("expected normalized address %q in config", address)
 		}
 	}
+	for _, keyword := range []string{"cheap pills", "lottery"} {
+		found := false
+		for _, configured := range config.SpamKeywords {
+			if configured == keyword {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("expected normalized keyword %q in config", keyword)
+		}
+	}
 }
 
-func TestLoadSpamFilterConfigRejectsMissingSenders(t *testing.T) {
+func TestLoadSpamFilterConfigRejectsMissingRules(t *testing.T) {
 	tempDir := t.TempDir()
 	configPath := filepath.Join(tempDir, "config.yaml")
 
-	if err := os.WriteFile(configPath, []byte("spam_senders:\n"), 0o600); err != nil {
+	if err := os.WriteFile(configPath, []byte("spam_senders:\nspam_keywords:\n"), 0o600); err != nil {
 		t.Fatalf("writing config failed: %v", err)
 	}
 
 	if _, err := LoadSpamFilterConfig(configPath); err == nil {
-		t.Fatal("expected config load to fail without spam senders")
+		t.Fatal("expected config load to fail without spam senders or keywords")
 	}
 }

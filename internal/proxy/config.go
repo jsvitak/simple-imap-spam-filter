@@ -8,7 +8,8 @@ import (
 )
 
 type SpamFilterConfig struct {
-	SpamSenders map[string]struct{}
+	SpamSenders  map[string]struct{}
+	SpamKeywords []string
 }
 
 func LoadSpamFilterConfig(path string) (SpamFilterConfig, error) {
@@ -23,7 +24,7 @@ func LoadSpamFilterConfig(path string) (SpamFilterConfig, error) {
 	}
 
 	scanner := bufio.NewScanner(file)
-	inSpamSenders := false
+	currentList := ""
 
 	for lineNo := 1; scanner.Scan(); lineNo++ {
 		line := strings.TrimSpace(stripYAMLComment(scanner.Text()))
@@ -33,19 +34,29 @@ func LoadSpamFilterConfig(path string) (SpamFilterConfig, error) {
 
 		switch {
 		case line == "spam_senders:":
-			inSpamSenders = true
+			currentList = "spam_senders"
+		case line == "spam_keywords:":
+			currentList = "spam_keywords"
 		case strings.HasSuffix(line, ":"):
-			inSpamSenders = false
+			currentList = ""
 		case strings.HasPrefix(line, "- "):
-			if !inSpamSenders {
-				return SpamFilterConfig{}, fmt.Errorf("line %d: list item outside spam_senders", lineNo)
+			value := strings.TrimSpace(strings.TrimPrefix(line, "- "))
+			switch currentList {
+			case "spam_senders":
+				address := normalizeConfiguredAddress(value)
+				if address == "" {
+					return SpamFilterConfig{}, fmt.Errorf("line %d: empty spam sender entry", lineNo)
+				}
+				config.SpamSenders[address] = struct{}{}
+			case "spam_keywords":
+				keyword := normalizeConfiguredKeyword(value)
+				if keyword == "" {
+					return SpamFilterConfig{}, fmt.Errorf("line %d: empty spam keyword entry", lineNo)
+				}
+				config.SpamKeywords = append(config.SpamKeywords, keyword)
+			default:
+				return SpamFilterConfig{}, fmt.Errorf("line %d: list item outside supported sections", lineNo)
 			}
-
-			address := normalizeConfiguredAddress(strings.TrimSpace(strings.TrimPrefix(line, "- ")))
-			if address == "" {
-				return SpamFilterConfig{}, fmt.Errorf("line %d: empty spam sender entry", lineNo)
-			}
-			config.SpamSenders[address] = struct{}{}
 		default:
 			return SpamFilterConfig{}, fmt.Errorf("line %d: unsupported yaml syntax %q", lineNo, line)
 		}
@@ -55,8 +66,8 @@ func LoadSpamFilterConfig(path string) (SpamFilterConfig, error) {
 		return SpamFilterConfig{}, err
 	}
 
-	if len(config.SpamSenders) == 0 {
-		return SpamFilterConfig{}, fmt.Errorf("no spam_senders configured")
+	if len(config.SpamSenders) == 0 && len(config.SpamKeywords) == 0 {
+		return SpamFilterConfig{}, fmt.Errorf("no spam_senders or spam_keywords configured")
 	}
 
 	return config, nil
@@ -73,5 +84,11 @@ func normalizeConfiguredAddress(value string) string {
 	trimmed := strings.TrimSpace(value)
 	trimmed = strings.Trim(trimmed, `"'`)
 	trimmed = strings.Trim(trimmed, "<>")
+	return strings.ToLower(trimmed)
+}
+
+func normalizeConfiguredKeyword(value string) string {
+	trimmed := strings.TrimSpace(value)
+	trimmed = strings.Trim(trimmed, `"'`)
 	return strings.ToLower(trimmed)
 }

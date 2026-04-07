@@ -174,7 +174,7 @@ func injectSpamFlag(message []byte, config SpamFilterConfig) ([]byte, bool) {
 	}
 
 	from, hasSpamFlag := inspectHeaders(message[:insertAt], newline)
-	if hasSpamFlag || !isSpamSender(from, config) {
+	if hasSpamFlag || !shouldFlagMessage(from, message, config) {
 		return message, false
 	}
 
@@ -184,6 +184,10 @@ func injectSpamFlag(message []byte, config SpamFilterConfig) ([]byte, bool) {
 	rewritten = append(rewritten, injection...)
 	rewritten = append(rewritten, message[insertAt:]...)
 	return rewritten, true
+}
+
+func shouldFlagMessage(from string, message []byte, config SpamFilterConfig) bool {
+	return isSpamSender(from, config) || containsSpamKeyword(message, config)
 }
 
 func findHeaderInsertPoint(message []byte) (int, string, bool) {
@@ -260,6 +264,20 @@ func isSpamSender(raw string, config SpamFilterConfig) bool {
 
 	_, ok := config.SpamSenders[normalizeConfiguredAddress(raw)]
 	return ok
+}
+
+func containsSpamKeyword(message []byte, config SpamFilterConfig) bool {
+	if len(config.SpamKeywords) == 0 {
+		return false
+	}
+
+	content := strings.ToLower(string(message))
+	for _, keyword := range config.SpamKeywords {
+		if keyword != "" && strings.Contains(content, keyword) {
+			return true
+		}
+	}
+	return false
 }
 
 func replaceLiteralLength(prefix string, literalLength int) string {
