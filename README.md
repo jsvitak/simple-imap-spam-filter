@@ -81,6 +81,21 @@ You can override that with command line flags:
 go run ./cmd/proxy --server 0.0.0.0 --port 1143 --proxy-host localhost --proxy-port 31143 --config config.yaml
 ```
 
+To connect to a public IMAP server that only supports implicit TLS on port `993`:
+```bash
+go run ./cmd/proxy --proxy-host imap.example.com --proxy-port 993 --proxy-tls --config config.yaml
+```
+
+Additional TLS-related flags for the upstream server:
+```text
+--proxy-tls
+    Use implicit TLS when connecting to the upstream IMAP server
+--proxy-tls-skip-verify
+    Skip upstream certificate verification, useful only for local debugging
+--proxy-tls-server-name
+    Override the TLS server name used for SNI and certificate validation
+```
+
 
 ## Architecture of the IMAP proxy
 

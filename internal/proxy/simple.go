@@ -3,12 +3,20 @@ package proxy
 import (
 	"bufio"
 	"bytes"
+	"crypto/tls"
 	"fmt"
 	"io"
 	"log"
 	"net"
 	"runtime"
 )
+
+type UpstreamConfig struct {
+	Address       string
+	UseTLS        bool
+	TLSSkipVerify bool
+	TLSServerName string
+}
 
 func getGoroutineID() uint64 {
 	buf := make([]byte, 64)
@@ -18,15 +26,15 @@ func getGoroutineID() uint64 {
 	return gid
 }
 
-func HandleConnectionSimple(client net.Conn, serverAddr string, config SpamFilterConfig) {
-	server, err := net.Dial("tcp", serverAddr)
+func HandleConnectionSimple(client net.Conn, upstream UpstreamConfig, config SpamFilterConfig) {
+	server, err := dialUpstream(upstream)
 	if err != nil {
 		log.Println(err)
 		_ = client.Close()
 		return
 	}
 
-	log.Println("Proxy connection established on " + serverAddr)
+	log.Printf("Proxy connection established on %s (tls=%t)", upstream.Address, upstream.UseTLS)
 
 	commands := make(chan imapCommand, 32)
 
@@ -66,6 +74,21 @@ func relayClientToServer(label string, src net.Conn, dst net.Conn, commands chan
 			return
 		}
 	}
+}
+
+func dialUpstream(upstream UpstreamConfig) (net.Conn, error) {
+	if !upstream.UseTLS {
+		return net.Dial("tcp", upstream.Address)
+	}
+
+	tlsConfig := &tls.Config{
+		InsecureSkipVerify: upstream.TLSSkipVerify,
+	}
+	if upstream.TLSServerName != "" {
+		tlsConfig.ServerName = upstream.TLSServerName
+	}
+
+	return tls.Dial("tcp", upstream.Address, tlsConfig)
 }
 
 func filter(label string, src net.Conn, dst net.Conn, commands <-chan imapCommand, config SpamFilterConfig) {

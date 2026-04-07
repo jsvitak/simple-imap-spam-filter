@@ -1,13 +1,61 @@
 package proxy
 
 import (
+	"crypto/tls"
 	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestDialUpstreamPlainTCP(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen failed: %v", err)
+	}
+	defer listener.Close()
+
+	accepted := make(chan struct{})
+	go func() {
+		conn, acceptErr := listener.Accept()
+		if acceptErr == nil {
+			_ = conn.Close()
+		}
+		close(accepted)
+	}()
+
+	conn, err := dialUpstream(UpstreamConfig{Address: listener.Addr().String()})
+	if err != nil {
+		t.Fatalf("plain dial failed: %v", err)
+	}
+	_ = conn.Close()
+	<-accepted
+}
+
+func TestDialUpstreamTLS(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	defer server.Close()
+
+	address := strings.TrimPrefix(server.URL, "https://")
+	conn, err := dialUpstream(UpstreamConfig{
+		Address:       address,
+		UseTLS:        true,
+		TLSSkipVerify: true,
+	})
+	if err != nil {
+		t.Fatalf("tls dial failed: %v", err)
+	}
+
+	tlsConn, ok := conn.(*tls.Conn)
+	if !ok {
+		t.Fatalf("expected *tls.Conn, got %T", conn)
+	}
+	_ = tlsConn.Close()
+}
 
 func TestFilterRewritesFetchResponse(t *testing.T) {
 	serverSide, filterSrc := net.Pipe()
