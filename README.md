@@ -4,6 +4,8 @@
 (c) Jiri Svitak, 2026
 All rights reserved.
 
+Created for learning purposes.
+
 ## Local testing environment to study IMAP
 
 Start the local Dovecot IMAP server (since v 2.4 listening on port 31143):
@@ -62,7 +64,17 @@ Use Wireshark to analyze the IMAP traffic (additional installation of the npcap 
 tcp.port == 31143
 ```
 
-## Inserting IMAP proxy
+## Spam sender configuration
+
+The proxy loads spam sender addresses from `config.yaml` in the project root:
+```yaml
+spam_senders:
+  - spam@test.com
+  - scam@test.com
+```
+
+If the `From` header matches any configured address, the proxy injects `X-Spam-Flag: Yes` into rewritten IMAP `FETCH` responses.
+
 
 ## Architecture of the IMAP proxy
 

@@ -18,7 +18,7 @@ func getGoroutineID() uint64 {
 	return gid
 }
 
-func HandleConnectionSimple(client net.Conn, serverAddr string) {
+func HandleConnectionSimple(client net.Conn, serverAddr string, config SpamFilterConfig) {
 	server, err := net.Dial("tcp", serverAddr)
 	if err != nil {
 		log.Println(err)
@@ -31,7 +31,7 @@ func HandleConnectionSimple(client net.Conn, serverAddr string) {
 	commands := make(chan imapCommand, 32)
 
 	go relayClientToServer("C -> S", client, server, commands)
-	go filter("S -> C", server, client, commands)
+	go filter("S -> C", server, client, commands, config)
 }
 
 func relayClientToServer(label string, src net.Conn, dst net.Conn, commands chan<- imapCommand) {
@@ -68,7 +68,7 @@ func relayClientToServer(label string, src net.Conn, dst net.Conn, commands chan
 	}
 }
 
-func filter(label string, src net.Conn, dst net.Conn, commands <-chan imapCommand) {
+func filter(label string, src net.Conn, dst net.Conn, commands <-chan imapCommand, config SpamFilterConfig) {
 	reader := bufio.NewReader(src)
 	pending := make([]imapCommand, 0, 8)
 
@@ -101,7 +101,7 @@ func filter(label string, src net.Conn, dst net.Conn, commands <-chan imapComman
 					return
 				}
 
-				rewrittenPrefix, rewrittenLiteral := rewriteFetchLiteral(line, literal)
+				rewrittenPrefix, rewrittenLiteral := rewriteFetchLiteral(line, literal, config)
 				if rewrittenPrefix != line || !bytes.Equal(rewrittenLiteral, literal) {
 					log.Printf("%s rewrote FETCH literal from %d to %d bytes", label, len(literal), len(rewrittenLiteral))
 				} else {

@@ -158,8 +158,8 @@ func removePendingCommand(pending []imapCommand, tag string) []imapCommand {
 	return pending
 }
 
-func rewriteFetchLiteral(prefix string, literal []byte) (string, []byte) {
-	rewrittenLiteral, changed := injectSpamFlag(literal)
+func rewriteFetchLiteral(prefix string, literal []byte, config SpamFilterConfig) (string, []byte) {
+	rewrittenLiteral, changed := injectSpamFlag(literal, config)
 	if !changed {
 		return prefix, literal
 	}
@@ -167,14 +167,14 @@ func rewriteFetchLiteral(prefix string, literal []byte) (string, []byte) {
 	return replaceLiteralLength(prefix, len(rewrittenLiteral)), rewrittenLiteral
 }
 
-func injectSpamFlag(message []byte) ([]byte, bool) {
+func injectSpamFlag(message []byte, config SpamFilterConfig) ([]byte, bool) {
 	insertAt, newline, ok := findHeaderInsertPoint(message)
 	if !ok {
 		return message, false
 	}
 
 	from, hasSpamFlag := inspectHeaders(message[:insertAt], newline)
-	if hasSpamFlag || !isSpamSender(from) {
+	if hasSpamFlag || !isSpamSender(from, config) {
 		return message, false
 	}
 
@@ -245,22 +245,21 @@ func inspectHeaders(headerBytes []byte, newline string) (from string, hasSpamFla
 	return from, hasSpamFlag
 }
 
-func isSpamSender(raw string) bool {
+func isSpamSender(raw string, config SpamFilterConfig) bool {
 	if raw == "" {
 		return false
 	}
 
 	if addresses, err := mail.ParseAddressList(raw); err == nil {
 		for _, address := range addresses {
-			if strings.EqualFold(address.Address, "spam@test.com") {
+			if _, ok := config.SpamSenders[strings.ToLower(address.Address)]; ok {
 				return true
 			}
 		}
 	}
 
-	trimmed := strings.TrimSpace(raw)
-	trimmed = strings.Trim(trimmed, "<>")
-	return strings.EqualFold(trimmed, "spam@test.com")
+	_, ok := config.SpamSenders[normalizeConfiguredAddress(raw)]
+	return ok
 }
 
 func replaceLiteralLength(prefix string, literalLength int) string {

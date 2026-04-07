@@ -23,7 +23,7 @@ func TestFilterRewritesFetchResponse(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		filter("test", filterSrc, filterDst, commands)
+		filter("test", filterSrc, filterDst, commands, testSpamFilterConfig())
 	}()
 
 	literal := "From: spam@test.com\r\n" +
@@ -77,7 +77,7 @@ func TestFilterTimingIssueReproducesRace(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		filter("test-race", filterSrc, filterDst, commands)
+		filter("test-race", filterSrc, filterDst, commands, testSpamFilterConfig())
 	}()
 
 	literal := "From: spam@test.com\r\n" +
